@@ -4,7 +4,7 @@ if (!defined('__TYPECHO_ROOT_DIR__')) exit;
 /**
  * LLMs.txt Generator
  *
- * @package LLMsTxt
+ * @package LLMsTXT
  * @author Bingyin
  * @version 0.0.2
  * @link https://llmstxt.org/

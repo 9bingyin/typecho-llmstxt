@@ -20,10 +20,19 @@ class LLMsTxt_Plugin implements Typecho_Plugin_Interface
      */
     public static function activate()
     {
-        // 绑定钩子
-        Typecho_Plugin::factory('Widget_Archive')->afterRender = array('LLMsTxt_Plugin', 'generateLLMsTxt');
-        Typecho_Plugin::factory('admin/write-post.php')->finishPublish = array('LLMsTxt_Plugin', 'generateLLMsTxt');
-        Typecho_Plugin::factory('admin/write-page.php')->finishPublish = array('LLMsTxt_Plugin', 'generateLLMsTxt');
+        // 绑定钩子（内容变更时再生成，避免前台每次渲染触发）
+        Typecho_Plugin::factory('Widget_Contents_Post_Edit')->finishPublish = array('LLMsTxt_Plugin', 'generateLLMsTxt');
+        Typecho_Plugin::factory('Widget_Contents_Page_Edit')->finishPublish = array('LLMsTxt_Plugin', 'generateLLMsTxt');
+        // 覆盖保存/删除/标记等变更
+        Typecho_Plugin::factory('Widget_Contents_Post_Edit')->finishSave = array('LLMsTxt_Plugin', 'generateLLMsTxt');
+        Typecho_Plugin::factory('Widget_Contents_Post_Edit')->finishDelete = array('LLMsTxt_Plugin', 'generateLLMsTxt');
+        Typecho_Plugin::factory('Widget_Contents_Post_Edit')->finishMark = array('LLMsTxt_Plugin', 'generateLLMsTxt');
+        Typecho_Plugin::factory('Widget_Contents_Page_Edit')->finishSave = array('LLMsTxt_Plugin', 'generateLLMsTxt');
+        Typecho_Plugin::factory('Widget_Contents_Page_Edit')->finishDelete = array('LLMsTxt_Plugin', 'generateLLMsTxt');
+        Typecho_Plugin::factory('Widget_Contents_Page_Edit')->finishMark = array('LLMsTxt_Plugin', 'generateLLMsTxt');
+
+        // 保险策略：已启用但文件缺失时，前台首次渲染时自动补齐（只判断是否存在，不做高频生成）
+        Typecho_Plugin::factory('Widget_Archive')->afterRender = array('LLMsTxt_Plugin', 'ensureLLMsTxt');
 
         // 初始生成 llms.txt
         self::generateLLMsTxt();
@@ -72,9 +81,18 @@ class LLMsTxt_Plugin implements Typecho_Plugin_Interface
             NULL,
             '10',
             _t('文章数量'),
-            _t('在 llms.txt 中包含的最新文章数量')
+            _t('在 llms.txt 中包含的最新文章数量（仅在“限制文章数量”开启时生效）')
         );
         $form->addInput($postCount);
+
+        $limitPosts = new Typecho_Widget_Helper_Form_Element_Radio(
+            'limitPosts',
+            array('0' => _t('不限制'), '1' => _t('限制')),
+            '0',
+            _t('限制文章数量'),
+            _t('默认不限制文章数量；开启后按上方数量取最新文章')
+        );
+        $form->addInput($limitPosts);
 
         $includePages = new Typecho_Widget_Helper_Form_Element_Radio(
             'includePages',
@@ -119,7 +137,7 @@ class LLMsTxt_Plugin implements Typecho_Plugin_Interface
      * @access public
      * @return void
      */
-    public static function generateLLMsTxt()
+    public static function generateLLMsTxt($arg1 = null, $arg2 = null, $arg3 = null)
     {
         try {
             $db = Typecho_Db::get();
@@ -132,34 +150,34 @@ class LLMsTxt_Plugin implements Typecho_Plugin_Interface
             ? htmlspecialchars($pluginOptions->siteDescription)
             : htmlspecialchars($options->description);
 
-        // 开始构建 llms.txt 内容
+        // 开始构建 llms.txt 内容（遵循 llmstxt 的 Markdown 结构）
         $content = "# {$siteTitle}\n\n";
 
         if (!empty($siteDescription)) {
             $content .= "> {$siteDescription}\n\n";
         }
 
-        // 获取文章数量配置
+        // 文章数量限制开关（默认不限制）
+        $limitPosts = isset($pluginOptions->limitPosts) ? strval($pluginOptions->limitPosts) : '0';
         $postCount = !empty($pluginOptions->postCount) ? intval($pluginOptions->postCount) : 10;
 
         // 添加文章部分
         $content .= "## 文章\n\n";
 
-        $posts = $db->fetchAll(
-            $db->select()
-                ->from('table.contents')
-                ->where('table.contents.status = ?', 'publish')
-                ->where('table.contents.type = ?', 'post')
-                ->order('table.contents.created', Typecho_Db::SORT_DESC)
-                ->limit($postCount)
-        );
+        $select = $db->select()
+            ->from('table.contents')
+            ->where('table.contents.status = ?', 'publish')
+            ->where('table.contents.type = ?', 'post')
+            ->order('table.contents.created', Typecho_Db::SORT_DESC);
+        if ($limitPosts === '1') {
+            $select->limit($postCount);
+        }
+        $posts = $db->fetchAll($select);
 
         if (!empty($posts)) {
             foreach ($posts as $post) {
-                $permalink = Typecho_Router::url('post', array(
-                    'cid' => $post['cid'],
-                    'slug' => $post['slug']
-                ), $options->index);
+                // 使用整行数据生成永久链接，适配多种固定链接结构
+                $permalink = Typecho_Router::url('post', $post, $options->index);
 
                 $title = htmlspecialchars($post['title']);
                 $excerpt = self::getPostExcerpt($post['text']);
@@ -183,10 +201,8 @@ class LLMsTxt_Plugin implements Typecho_Plugin_Interface
             );
 
             foreach ($pages as $page) {
-                $permalink = Typecho_Router::url('page', array(
-                    'cid' => $page['cid'],
-                    'slug' => $page['slug']
-                ), $options->index);
+                // 使用整行数据生成永久链接，适配多种固定链接结构
+                $permalink = Typecho_Router::url('page', $page, $options->index);
 
                 $title = htmlspecialchars($page['title']);
                 $excerpt = self::getPostExcerpt($page['text']);
@@ -247,6 +263,20 @@ class LLMsTxt_Plugin implements Typecho_Plugin_Interface
     }
 
     /**
+     * 若 llms.txt 缺失则补生成（作为轻量级保险）
+     *
+     * @param mixed $widget 可选的 Archive 对象
+     * @return void
+     */
+    public static function ensureLLMsTxt($widget = null)
+    {
+        $llmsTxtPath = __TYPECHO_ROOT_DIR__ . '/llms.txt';
+        if (!file_exists($llmsTxtPath) || filesize($llmsTxtPath) === 0) {
+            self::generateLLMsTxt();
+        }
+    }
+
+    /**
      * 获取文章摘要
      *
      * @access private
@@ -264,8 +294,11 @@ class LLMsTxt_Plugin implements Typecho_Plugin_Interface
         // 移除 Markdown 链接语法，保留链接文本
         $text = preg_replace('/\[([^\]]+)\]\([^\)]+\)/u', '$1', $text);
 
-        // 移除 Markdown 标题语法
-        $text = preg_replace('/^#+\s*/mu', '', $text);
+        // 移除 Markdown 标题语法（允许前导空白），以及 Setext 形式标题
+        $text = preg_replace('/^\s*#{1,6}\s*/mu', '', $text);
+        $text = preg_replace('/^\s*[-=]{3,}\s*$/mu', '', $text);
+        // 兜底：移除任意位置遗留的 # 标记（避免行首判断遗漏导致出现“## 标题”残留）
+        $text = preg_replace('/#{1,6}\s+/u', '', $text);
 
         // 移除 Markdown 强调语法
         $text = preg_replace('/[*_]{1,2}([^*_]+)[*_]{1,2}/u', '$1', $text);
@@ -273,13 +306,16 @@ class LLMsTxt_Plugin implements Typecho_Plugin_Interface
         // 移除 Markdown 代码语法
         $text = preg_replace('/`([^`]+)`/u', '$1', $text);
         $text = preg_replace('/```[\s\S]*?```/u', '', $text);
+        $text = preg_replace('/~~~[\s\S]*?~~~/u', '', $text);
 
         // 移除 Markdown 列表语法
         $text = preg_replace('/^[\s]*[-*+]\s+/mu', '', $text);
         $text = preg_replace('/^\d+\.\s+/mu', '', $text);
+        // 移除水平分隔线
+        $text = preg_replace('/^\s{0,3}([-*_]\s*){3,}$/mu', '', $text);
 
-        // 移除 Markdown 引用语法
-        $text = preg_replace('/^>\s*/mu', '', $text);
+        // 移除 Markdown 引用语法（允许前导空白）
+        $text = preg_replace('/^\s*>\s*/mu', '', $text);
 
         // 移除 HTML 标签
         $text = strip_tags($text);

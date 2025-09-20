@@ -6,7 +6,7 @@ if (!defined('__TYPECHO_ROOT_DIR__')) exit;
  *
  * @package LLMsTxt
  * @author Bingyin
- * @version 0.0.1
+ * @version 0.0.2
  * @link https://llmstxt.org/
  */
 class LLMsTxt_Plugin implements Typecho_Plugin_Interface
@@ -111,6 +111,15 @@ class LLMsTxt_Plugin implements Typecho_Plugin_Interface
             _t('是否在 llms.txt 中包含分类链接')
         );
         $form->addInput($includeCategories);
+
+        $excerptLength = new Typecho_Widget_Helper_Form_Element_Text(
+            'excerptLength',
+            NULL,
+            '100',
+            _t('摘要字数'),
+            _t('文章摘要的最大字符数，默认 100 字符')
+        );
+        $form->addInput($excerptLength);
 
         $optionalContent = new Typecho_Widget_Helper_Form_Element_Textarea(
             'optionalContent',
@@ -285,8 +294,21 @@ class LLMsTxt_Plugin implements Typecho_Plugin_Interface
      */
     private static function getPostExcerpt($text)
     {
+        // 获取配置的摘要长度
+        $options = Typecho_Widget::widget('Widget_Options');
+        $pluginOptions = $options->plugin('LLMsTxt');
+        $maxLength = !empty($pluginOptions->excerptLength) ? intval($pluginOptions->excerptLength) : 100;
+
         // 移除摘要分隔符之后的内容
         $text = preg_replace('/<!--more-->.*$/s', '', $text);
+
+        // 移除代码块（需要在其他处理之前）
+        $text = preg_replace('/```[\s\S]*?```/u', '', $text);
+        $text = preg_replace('/~~~[\s\S]*?~~~/u', '', $text);
+        $text = preg_replace('/^```.*$/mu', '', $text);
+
+        // 移除 HTML 标签（在 Markdown 处理之前）
+        $text = strip_tags($text);
 
         // 移除 Markdown 图片语法
         $text = preg_replace('/!\[.*?\]\(.*?\)/u', '', $text);
@@ -294,46 +316,48 @@ class LLMsTxt_Plugin implements Typecho_Plugin_Interface
         // 移除 Markdown 链接语法，保留链接文本
         $text = preg_replace('/\[([^\]]+)\]\([^\)]+\)/u', '$1', $text);
 
-        // 移除 Markdown 标题语法（允许前导空白），以及 Setext 形式标题
-        $text = preg_replace('/^\s*#{1,6}\s*/mu', '', $text);
+        // 移除 Markdown 标题语法
+        $text = preg_replace('/^\s*#{1,6}\s+/mu', '', $text);
         $text = preg_replace('/^\s*[-=]{3,}\s*$/mu', '', $text);
-        // 兜底：移除任意位置遗留的 # 标记（避免行首判断遗漏导致出现“## 标题”残留）
-        $text = preg_replace('/#{1,6}\s+/u', '', $text);
+        $text = preg_replace('/#{1,6}\s*/u', '', $text);
 
         // 移除 Markdown 强调语法
-        $text = preg_replace('/[*_]{1,2}([^*_]+)[*_]{1,2}/u', '$1', $text);
+        $text = preg_replace('/[*_]{2,}([^*_]+)[*_]{2,}/u', '$1', $text);
+        $text = preg_replace('/[*_]([^*_]+)[*_]/u', '$1', $text);
+
+        // 移除 Markdown 删除线语法
+        $text = preg_replace('/~~([^~]+)~~/u', '$1', $text);
 
         // 移除 Markdown 代码语法
         $text = preg_replace('/`([^`]+)`/u', '$1', $text);
-        $text = preg_replace('/```[\s\S]*?```/u', '', $text);
-        $text = preg_replace('/~~~[\s\S]*?~~~/u', '', $text);
 
-        // 移除 Markdown 列表语法
+        // 移除 Markdown 列表语法，保留内容
         $text = preg_replace('/^[\s]*[-*+]\s+/mu', '', $text);
-        $text = preg_replace('/^\d+\.\s+/mu', '', $text);
+        $text = preg_replace('/^\s*\d+\.\s+/mu', '', $text);
+
         // 移除水平分隔线
         $text = preg_replace('/^\s{0,3}([-*_]\s*){3,}$/mu', '', $text);
 
-        // 移除 Markdown 引用语法（允许前导空白）
+        // 移除 Markdown 引用语法
         $text = preg_replace('/^\s*>\s*/mu', '', $text);
 
-        // 移除 HTML 标签
-        $text = strip_tags($text);
+        // 移除表格语法
+        $text = preg_replace('/^\s*\|.*\|\s*$/mu', '', $text);
 
-        // 清理多余的空白字符
+        // 清理多余的空白字符和换行
         $text = preg_replace('/\s+/u', ' ', $text);
         $text = trim($text);
 
-        // 截取前 120 个字符
-        if (mb_strlen($text, 'UTF-8') > 120) {
-            $text = mb_substr($text, 0, 120, 'UTF-8') . '...';
-        }
-
-        // 如果摘要为空，返回默认文本
+        // 如果文本为空，返回默认摘要
         if (empty($text)) {
-            $text = '这篇文章还没有摘要';
+            return '暂无摘要';
         }
 
-        return $text;
+        // 简单截取：直接按配置的字符数限制
+        if (mb_strlen($text, 'UTF-8') <= $maxLength) {
+            return $text;
+        }
+
+        return mb_substr($text, 0, $maxLength, 'UTF-8') . '...';
     }
 }

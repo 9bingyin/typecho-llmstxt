@@ -112,6 +112,42 @@ class LLMsTxt_Plugin implements Typecho_Plugin_Interface
         );
         $form->addInput($includeCategories);
 
+        $articlesTitle = new Typecho_Widget_Helper_Form_Element_Text(
+            'articlesTitle',
+            NULL,
+            '',
+            _t('文章标题'),
+            _t('llms.txt 中文章部分的标题，留空则使用"文章"')
+        );
+        $form->addInput($articlesTitle);
+
+        $pagesTitle = new Typecho_Widget_Helper_Form_Element_Text(
+            'pagesTitle',
+            NULL,
+            '',
+            _t('页面标题'),
+            _t('llms.txt 中页面部分的标题，留空则使用"页面"')
+        );
+        $form->addInput($pagesTitle);
+
+        $categoriesTitle = new Typecho_Widget_Helper_Form_Element_Text(
+            'categoriesTitle',
+            NULL,
+            '',
+            _t('分类标题'),
+            _t('llms.txt 中分类部分的标题，留空则使用"分类"')
+        );
+        $form->addInput($categoriesTitle);
+
+        $optionalTitle = new Typecho_Widget_Helper_Form_Element_Text(
+            'optionalTitle',
+            NULL,
+            'Optional',
+            _t('可选内容章节标题'),
+            _t('llms.txt 中可选内容部分的标题')
+        );
+        $form->addInput($optionalTitle);
+
         $excerptLength = new Typecho_Widget_Helper_Form_Element_Text(
             'excerptLength',
             NULL,
@@ -171,7 +207,10 @@ class LLMsTxt_Plugin implements Typecho_Plugin_Interface
         $postCount = !empty($pluginOptions->postCount) ? intval($pluginOptions->postCount) : 10;
 
         // 添加文章部分
-        $content .= "## 文章\n\n";
+        $articlesTitle = !empty($pluginOptions->articlesTitle)
+            ? htmlspecialchars($pluginOptions->articlesTitle)
+            : _t('文章');
+        $content .= "## {$articlesTitle}\n\n";
 
         $select = $db->select()
             ->from('table.contents')
@@ -199,7 +238,10 @@ class LLMsTxt_Plugin implements Typecho_Plugin_Interface
 
         // 添加页面部分（如果启用）
         if (!empty($pluginOptions->includePages) && $pluginOptions->includePages == '1') {
-            $content .= "\n## 页面\n\n";
+            $pagesTitle = !empty($pluginOptions->pagesTitle)
+                ? htmlspecialchars($pluginOptions->pagesTitle)
+                : _t('页面');
+            $content .= "\n## {$pagesTitle}\n\n";
 
             $pages = $db->fetchAll(
                 $db->select()
@@ -222,7 +264,10 @@ class LLMsTxt_Plugin implements Typecho_Plugin_Interface
 
         // 添加分类部分（如果启用）
         if (!empty($pluginOptions->includeCategories) && $pluginOptions->includeCategories == '1') {
-            $content .= "\n## 分类\n\n";
+            $categoriesTitle = !empty($pluginOptions->categoriesTitle)
+                ? htmlspecialchars($pluginOptions->categoriesTitle)
+                : _t('分类');
+            $content .= "\n## {$categoriesTitle}\n\n";
 
             $categories = $db->fetchAll(
                 $db->select()
@@ -247,7 +292,10 @@ class LLMsTxt_Plugin implements Typecho_Plugin_Interface
 
         // 添加可选内容部分
         if (!empty($pluginOptions->optionalContent)) {
-            $content .= "\n## Optional\n\n";
+            $optionalTitle = !empty($pluginOptions->optionalTitle)
+                ? htmlspecialchars($pluginOptions->optionalTitle)
+                : 'Optional';
+            $content .= "\n## {$optionalTitle}\n\n";
             $optionalLines = explode("\n", trim($pluginOptions->optionalContent));
             foreach ($optionalLines as $line) {
                 $line = trim($line);
